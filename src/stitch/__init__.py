@@ -1,2 +1,2 @@
-"""STITCH: reproducible multi-sector TESS calibration research."""
-__version__ = "0.1.1"
+"""STITCH: blind-to-target-flux multi-sector TESS photometric calibration anchored to Gaia RP."""
+__version__ = "0.2.0"

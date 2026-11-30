@@ -1,20 +1,18 @@
 # Model status
 
-The release provides reproducible research workflows and verified frozen models. It does not designate a new production calibration or certify long-baseline science performance.
+This release provides reproducible calibration workflows, frozen `v0.1` bundles, and the `v0.2` physics-structured 2D-scene and Conditional Normalizing Flow (`StitchCNF`, `PhysNet`, `SceneStampNet`) architectures. It does not certify long-baseline slow-variability recovery prior to external Gaia DR4 epoch validation.
 
-| Model | Target and application |
+| Model | Target, Architecture & Status |
 | --- | --- |
-| Frozen physical HGB | Gaia RP with a training-only color/passband transfer; five rounds, 120 predictors, source-group-safe reference banks and retained external anchor. Trained on 457,123 qualified sectors from 36,507 stars. The original `default_model_promoted: false` remains in its manifest. |
-| Matched Gaia CNF (`cnf_gaia`) | Same 457,123 training rows, 120 inputs, Gaia target and reference construction as physical HGB. Conditional-median NSF; epoch 16 selected from 28 completed epochs using qualified calibration CV only. Slightly worse quiet-star scatter; long-baseline recovery untested. Beta 1, no clipping. Not automatically promoted. |
-| Frozen pairwise CNF | Historical relative-target NSF; exact conditional median, saved beta 0.95 and clipping. Selected among four archived candidates using eight calibration stars. Application references were repaired and intersected with its historical training membership. This does not repair historical training preprocessing or make it a global best model. |
-| New training commands | HGB and CNF default to Gaia RP. New fits create new directories and are never automatically promoted. Relative CNF targets require an explicit option. |
+| `Unified STITCH v4` (pole benchmark best) | Gaia RP anchor; 9-channel `11×11` 2D Physical Telescope Scene CNN (`SCNN3_SCENE`, `58.8%` weight) + spatial stamp CNNs + `PhysNet-210` + `C14` trees + Modern OOF Bank + calibrated OOF `σ_f`. Test qualified step `0.2773%` (`0.2704%` all-sector), median CV `0.2986%`, Gaia anchor SD `0.7881%`. |
+| `LD-PhysNet v2` (normal-field best) | Gaia RP anchor; 20-model (5 folds × 2 seeds × 3-head + 5-head) physics-structured tabular ensemble on rebuilt OOF kNN references. Normal-field screened step `0.3680%` (`0.3706%` all-visit), median CV `0.2446%`. Confirmed `BETTER` on DEBCat eclipsing binaries (`21/21` vs. Prod) and unmodulated pulsators (`CV(c0) = 0.327%`). SHA-256 frozen for Gaia DR4. |
+| `StitchCNF` (`stitch.cnf.scene_flow`) | Gaia RP anchor; 9-channel 2D Physical Telescope Scene + physics trunk conditioning a median-anchored 1D Rational-Quadratic Neural Spline Flow (`zuko.flows.NSF`) for full non-Gaussian posteriors, exact quantiles, and sampling. Standalone 3-seed verdict `PARITY_OR_BETTER`: test qualified step `0.2788%` (`0.2723%` all-sector; beats `SCNN3_SCENE` Huber `0.2820%` and statistically ties 5-family `Unified v4`), Gaia bias `-0.0012%`, native step-ranking `Spearman r = 0.341`. |
+| Frozen physical HGB & Matched Gaia CNF (`v0.1`) | Legacy verified bundles (`457,123` training rows, `120` predictors, Gaia RP anchor) preserved intact for reproducibility. |
 
-Lower scatter in quiet-star sector medians does not by itself show that true stellar variability is preserved. Inputs related to crowding, extraction, PDC or flux-weighted centroids can respond to stellar signals. The models do not explicitly force sector fluxes to match, but a learned correction can still alter genuine variability.
+## Scientific Guardrails
 
-The frozen HGB and matched Gaia CNF use metadata summaries across all supplied visits. Separate HGB retrains limiting or downweighting distant visits reduced history sensitivity with a small calibration cost and mixed conditional signal results. Those temporal-context models are not part of this release. No behavior during an unobserved gap is reconstructed.
-
-The repeatedly examined test stars are a development benchmark. Report all retained sectors and individually TARS-qualified sectors separately, including lost rows and missing anchors. A selected quiet TIC does not make every collected sector quiet or individually qualified. A missing score is unknown, not a passing score.
-
-Sampling precision, extraction/calibration uncertainty and stellar variability are different contributions. Neither model residual scatter nor short-timescale precision establishes a photometric noise floor. The formal light-curve error bars scaled by a correction factor do not include calibration uncertainty.
-
-The supplied HGB was developed for TESS-SPOC PDCSAP. Collecting SAP or adjusted SAP does not validate transferring that model to a different extraction. Independent science checks and extraction-aware signal tests remain necessary.
+- **Slow variability remains open until Gaia DR4 (2 Dec 2026):** Lower quiet-star scatter and improved periodic eclipse/pulsation alignment do not by themselves prove unbiased slow multi-sector trend recovery. Frozen slow-variable predictions (`846` stars, `1,481` visits) are SHA-256 locked ahead of Gaia DR4.
+- **Development benchmark:** Repeatedly examined pole test stars are a development benchmark, not a pristine holdout. New validation uses never-used pole stars, cross-validated normal-field stars, variable-star truth suites, and external Gaia DR4 epochs.
+- **Qualification & attrition:** Report all-sector and individually TARS-qualified (`systematic_score > 0.95`) views separately, with lost rows and missing-anchor counts.
+- **Uncertainty & noise floor:** Sampling precision, extraction/calibration uncertainty, and intrinsic stellar variability are distinct. Neither model residuals nor short-timescale scatter establish a photometric noise floor.
+- **Extraction domain:** Models are trained on TESS-SPOC PDCSAP; transfer to SAP or other extractions requires separate validation.
