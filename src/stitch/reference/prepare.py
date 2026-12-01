@@ -7,10 +7,10 @@ import pandas as pd
 from sklearn.linear_model import HuberRegressor
 from ..features.context import hash_bucket,inner_baseline,color_design,REFCOLS
 from ..io import write_json,sha256
-from .safe import hgb_features,cnf_features
+from .safe import spatial_bank_features,cnf_features
 
 
-def prepare(metadata,labels,splits,out,family='hgb'):
+def prepare(metadata,labels,splits,out,family='spatial'):
     out=Path(out)
     if out.exists():raise FileExistsError('Use a new preparation directory')
     f=pd.read_parquet(metadata).drop(columns=['role','physical_group_id','systematic_score','sector_median'],errors='ignore')
@@ -43,7 +43,7 @@ def prepare(metadata,labels,splits,out,family='hgb'):
     f['has_gaia_anchor']=np.isfinite(f.gaiarp)&np.isfinite(f.bp_rp);f['gaia_log_anchor']=0.
     for fold in range(5):
         bank=r[r.reference_fold.ne(fold)];query=f[f.reference_fold.eq(fold)]
-        z=(hgb_features if family=='hgb' else cnf_features)(bank,query);z.index=query.index;blocks.append(z)
+        z=(spatial_bank_features if family in ('spatial','hgb') else cnf_features)(bank,query);z.index=query.index;blocks.append(z)
         inner=inner_baseline(bank)
         stars=bank.groupby('tic_id').agg(rp=('gaiarp','first'),color=('bp_rp','first'),crowd=('crowdsap','median'))
         response=np.log(bank.sector_median/inner).groupby(bank.tic_id).median()

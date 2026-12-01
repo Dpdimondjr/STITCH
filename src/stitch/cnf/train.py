@@ -6,7 +6,7 @@ import pandas as pd
 import torch
 import zuko
 from torch.utils.data import DataLoader,TensorDataset
-from ..hgb.train import residual
+from ..reference.safe import residual
 from ..io import write_json
 from ..bundles import seal_bundle
 

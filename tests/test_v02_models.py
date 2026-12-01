@@ -1,4 +1,4 @@
-"""Unit and mathematical-property tests for STITCH v0.2 architectures (StitchCNF, PhysNet, SceneStampNet)."""
+"""Unit and mathematical-property tests for pure STITCH CNF architectures (2D Scene + All-Sky Tabular)."""
 import numpy as np
 import pytest
 
@@ -29,7 +29,7 @@ def test_stitch_cnf_exact_median_and_monotonic_quantiles():
     torch = pytest.importorskip("torch")
     pytest.importorskip("zuko")
     torch.set_num_threads(1)
-    from stitch.cnf.scene_flow import StitchCNF
+    from stitch.cnf import StitchCNF
 
     model = StitchCNF(n_cont=48, width=64, blocks=2, flow_context=16, transforms=2, bins=6)
     model.eval()
@@ -51,7 +51,7 @@ def test_stitch_cnf_log_prob_integrates_to_one():
     torch = pytest.importorskip("torch")
     pytest.importorskip("zuko")
     torch.set_num_threads(1)
-    from stitch.cnf.scene_flow import StitchCNF
+    from stitch.cnf import StitchCNF
 
     torch.manual_seed(7)
     model = StitchCNF(n_cont=32, width=32, blocks=1, flow_context=16, transforms=2, bins=6)
@@ -72,7 +72,7 @@ def test_stitch_cnf_samples_match_analytic_quantiles():
     torch = pytest.importorskip("torch")
     pytest.importorskip("zuko")
     torch.set_num_threads(1)
-    from stitch.cnf.scene_flow import StitchCNF
+    from stitch.cnf import StitchCNF
 
     torch.manual_seed(42)
     model = StitchCNF(n_cont=32, width=32, blocks=1, flow_context=16, transforms=2, bins=6)
@@ -93,7 +93,7 @@ def test_stitch_cnf_joint_loss_backward():
     torch = pytest.importorskip("torch")
     pytest.importorskip("zuko")
     torch.set_num_threads(1)
-    from stitch.cnf.scene_flow import StitchCNF, joint_cnf_loss
+    from stitch.cnf import StitchCNF, joint_cnf_loss
 
     model = StitchCNF(n_cont=32, width=32, blocks=1, flow_context=16, transforms=2, bins=6)
     batch_size, k_partners = 4, 2
@@ -109,20 +109,21 @@ def test_stitch_cnf_joint_loss_backward():
     assert has_cnn_grad and has_flow_grad
 
 
-def test_physnet_and_scene_stamp_net():
+def test_stitch_cnf_tabular_and_fourier():
     torch = pytest.importorskip("torch")
+    pytest.importorskip("zuko")
     torch.set_num_threads(1)
-    from stitch.physnet import PhysNet, SceneStampNet, fourier_position_features
+    from stitch.cnf import StitchCNFTabular, fourier_position_features
 
     ff = fourier_position_features(np.array([500.0, 1500.0]), np.array([200.0, 1800.0]), np.array([0.1, -0.3]), np.array([-0.2, 0.4]))
     assert ff.shape == (2, 36) and np.isfinite(ff).all()
 
-    x_cont, cats, psc, st5, st2, ph = _dummy_scene_batch(batch=5, n_cont=36)
-    for n_heads in (3, 5):
-        net = PhysNet(n_cont=36, width=32, blocks=2, n_phys_heads=n_heads)
-        out = net(x_cont, cats, psc)
-        assert out.shape == (5,) and torch.isfinite(out).all()
-
-    snet = SceneStampNet(n_cont=36, width=32, blocks=2)
-    sout = snet(x_cont, cats, psc, st5, st2, ph)
-    assert sout.shape == (5,) and torch.isfinite(sout).all()
+    x_cont, cats, psc, _, _, _ = _dummy_scene_batch(batch=5, n_cont=36)
+    model = StitchCNFTabular(n_cont=36, width=32, blocks=2, flow_context=16, transforms=2, bins=6)
+    model.eval()
+    h, mu = model.encode(x_cont, cats[:, :4], psc)
+    lp, _ = model.flow_log_prob(h, psc, mu, torch.randn(5) * 0.5)
+    q = model.predict_quantiles(x_cont, cats[:, :4], psc)
+    assert torch.isfinite(lp).all()
+    torch.testing.assert_close(q["q50"], mu, atol=1e-6, rtol=1e-6)
+    assert (q["q025"] < q["q16"]).all() and (q["q16"] < q["q50"]).all() and (q["q50"] < q["q84"]).all() and (q["q84"] < q["q975"]).all()

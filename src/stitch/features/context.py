@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
-from ..reference._hgb_math import SECTOR,SPATIAL,STRIPE
+from ..reference._spatial_math import SECTOR,SPATIAL,STRIPE
 from ..io import log
 
 DEV_SOURCE = ['crowdsap', 'jitter_rms', 'pdcvar', 'focal_plane_temp']

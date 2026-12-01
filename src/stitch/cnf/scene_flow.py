@@ -20,9 +20,33 @@ from __future__ import annotations
 import math
 from typing import Dict, Tuple
 
+import numpy as np
 import torch
 import torch.nn as nn
 import zuko
+
+
+def fourier_position_features(
+    col: np.ndarray,
+    row: np.ndarray,
+    ph_x: np.ndarray,
+    ph_y: np.ndarray,
+    pos_harmonics: Tuple[int, ...] = (1, 2, 4, 8, 16, 32),
+    phase_harmonics: Tuple[int, ...] = (1, 2, 4),
+) -> np.ndarray:
+    """Multi-scale sinusoidal encodings of CCD position and sub-pixel centroid phase."""
+    x_norm = (np.asarray(col, dtype=np.float32) - 1068.0) / 1024.0
+    y_norm = (np.asarray(row, dtype=np.float32) - 1024.0) / 1024.0
+    px = np.asarray(ph_x, dtype=np.float32)
+    py = np.asarray(ph_y, dtype=np.float32)
+    cols = []
+    for k in pos_harmonics:
+        w = np.pi * k
+        cols.extend([np.sin(w * x_norm), np.cos(w * x_norm), np.sin(w * y_norm), np.cos(w * y_norm)])
+    for k in phase_harmonics:
+        w = 2.0 * np.pi * k
+        cols.extend([np.sin(w * px), np.cos(w * px), np.sin(w * py), np.cos(w * py)])
+    return np.column_stack(cols).astype(np.float32)
 
 
 # Standard Normal z-scores for exact conditional quantiles (2.5%, 16%, 50%, 84%, 97.5%)
@@ -324,3 +348,114 @@ def joint_cnf_loss(
 
     total = w_nll * loss_nll + w_pair * loss_pair + w_center * loss_cen
     return total, loss_nll, loss_pair
+
+
+class StitchCNFTabular(nn.Module):
+    """All-sky STITCH Conditional Normalizing Flow (tabular physics+Fourier encoder -> median-anchored 1D NSF)."""
+
+    def __init__(
+        self,
+        n_cont: int,
+        width: int = 512,
+        blocks: int = 4,
+        dropout: float = 0.14,
+        flow_context: int = 64,
+        transforms: int = 3,
+        bins: int = 8,
+        residual_scale: float = 1.5,
+    ) -> None:
+        super().__init__()
+        self.residual_scale = float(residual_scale)
+        self.e_cam = nn.Embedding(5, 4)
+        self.e_ccd = nn.Embedding(5, 4)
+        self.e_det = nn.Embedding(17, 12)
+        self.e_sec = nn.Embedding(120, 16)
+
+        d_in = n_cont + 4 + 4 + 12 + 16
+        self.inp = nn.Linear(d_in, width)
+        self.blocks = nn.ModuleList(
+            [
+                nn.Sequential(
+                    nn.LayerNorm(width),
+                    nn.Linear(width, 2 * width),
+                    nn.SiLU(),
+                    nn.Dropout(dropout),
+                    nn.Linear(2 * width, width),
+                )
+                for _ in range(blocks)
+            ]
+        )
+        self.norm = nn.LayerNorm(width)
+        self.phys_head = PhysicsDecomposedHead(width, n_terms=5)
+        self.flow_proj = nn.Sequential(
+            nn.Linear(width + 4, flow_context),
+            nn.LayerNorm(flow_context),
+            nn.SiLU(),
+        )
+        self.flow = zuko.flows.NSF(
+            features=1,
+            context=flow_context,
+            transforms=transforms,
+            bins=bins,
+            hidden_features=(128, 128),
+        )
+
+    def encode(
+        self,
+        x_cont: torch.Tensor,
+        cats: torch.Tensor,
+        phys_scales: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        emb = torch.cat(
+            [
+                self.e_cam(cats[:, 0]),
+                self.e_ccd(cats[:, 1]),
+                self.e_det(cats[:, 2]),
+                self.e_sec(cats[:, 3]),
+            ],
+            dim=1,
+        )
+        h = self.inp(torch.cat([x_cont, emb], dim=1))
+        for block in self.blocks:
+            h = h + block(h)
+        h = self.norm(h)
+        return h, self.phys_head(h, phys_scales)
+
+    def flow_log_prob(
+        self,
+        h: torch.Tensor,
+        phys_scales: torch.Tensor,
+        mu: torch.Tensor,
+        y: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        ctx = self.flow_proj(torch.cat([h, phys_scales], dim=1))
+        dist = self.flow(ctx)
+        z0 = torch.zeros((h.shape[0], 1), device=h.device, dtype=h.dtype)
+        b0 = dist.transform.inv(z0)
+        u = ((y - mu) / self.residual_scale).unsqueeze(-1) + b0
+        return dist.log_prob(u) - math.log(self.residual_scale), b0.squeeze(-1)
+
+    @torch.no_grad()
+    def predict_quantiles(
+        self,
+        x_cont: torch.Tensor,
+        cats: torch.Tensor,
+        phys_scales: torch.Tensor,
+    ) -> Dict[str, torch.Tensor]:
+        h, mu = self.encode(x_cont, cats, phys_scales)
+        ctx = self.flow_proj(torch.cat([h, phys_scales], dim=1))
+        dist = self.flow(ctx)
+        batch = h.shape[0]
+        b0 = dist.transform.inv(torch.zeros((batch, 1), device=h.device, dtype=h.dtype)).squeeze(-1)
+        out: Dict[str, torch.Tensor] = {}
+        for name, z_val in QUANTILE_Z.items():
+            if z_val == 0.0:
+                out[name] = mu
+            else:
+                zt = torch.full((batch, 1), z_val, device=h.device, dtype=h.dtype)
+                out[name] = mu + self.residual_scale * (dist.transform.inv(zt).squeeze(-1) - b0)
+        w68 = torch.clamp(out["q84"] - out["q16"], min=1e-6)
+        out["sigma_68"] = 0.5 * w68
+        out["skewness"] = (out["q84"] + out["q16"] - 2.0 * out["q50"]) / w68
+        out["tail_ratio"] = (out["q975"] - out["q025"]) / w68
+        return out
